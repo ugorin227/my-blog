@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { BlogCard } from "@/components/BlogCard";
+import { CarCampEntry } from "@/components/CarCampEntry";
 import { BlogColumns } from "@/components/BlogColumns";
 import { JsonLd } from "@/components/JsonLd";
 import { SetupGuide } from "@/components/SetupGuide";
@@ -107,6 +108,15 @@ export default async function Home({ searchParams }: HomeProps) {
             : "最新の記事一覧です。"}
         </p>
       </section>
+
+      {!selected && !unknownCategory && (
+        <CarCampEntry
+          blogs={[
+            contents.find((blog) => blog.id === "bvyisr-j1xk"),
+            contents.find((blog) => blog.id === "axgvtuy46gf"),
+          ].filter((blog): blog is (typeof contents)[number] => Boolean(blog))}
+        />
+      )}
 
       {categoryId && !selected ? (
         <p className="rounded-xl border border-dashed border-zinc-300 px-6 py-12 text-center text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
