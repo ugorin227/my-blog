@@ -70,7 +70,9 @@ export function qualifyProduct(
     return null;
   }
 
-  const summary = truncate(raw.summary?.trim() ?? "", 180);
+  // 引用の整形（約200文字化）は run 側の clipAnnouncementSummary が担うため、
+  // ここでは長めに保持する。
+  const summary = truncate(raw.summary?.trim() ?? "", 600);
   const categories = raw.categories ?? [];
   const releaseDate = extractReleaseDate(`${title}\n${summary}`, publishedAt);
 

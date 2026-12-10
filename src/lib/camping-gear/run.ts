@@ -2,6 +2,11 @@ import { fetchAmazonBestsellers } from "@/lib/camping-gear/amazon";
 import { buildAmazonBestsellersPost, buildGearPost } from "@/lib/camping-gear/article";
 import { qualifyProduct } from "@/lib/camping-gear/filter";
 import { pickFeaturedImage, readOpenGraphImage } from "@/lib/camping-gear/images";
+import {
+  clipAnnouncementSummary,
+  extractAnnouncementSummary,
+  SUMMARY_FILL_THRESHOLD,
+} from "@/lib/camping-gear/summary";
 import { PublishConfigError } from "@/lib/camping-gear/publish";
 import { selectProducts } from "@/lib/camping-gear/select";
 import { fetchSourceText, GEAR_SOURCES } from "@/lib/camping-gear/sources";
@@ -60,14 +65,26 @@ async function attachFeaturedImages(
 ): Promise<GearProduct[]> {
   return Promise.all(
     products.map(async (product) => {
+      // 引用（公式発表の要約）は全商品で約200文字にそろえる。
+      const withClippedSummary = {
+        ...product,
+        summary: product.summary ? clipAnnouncementSummary(product.summary) : "",
+      };
       if (isPdf(product.url)) {
-        return product;
+        return withClippedSummary;
       }
 
       try {
         const html = await fetchText(product.url);
         const featured = pickFeaturedImage(html, product.url, product.title);
         let imageUrl = featured.imageUrl ?? product.imageUrl;
+        let summary = withClippedSummary.summary;
+
+        // 要約を持たない情報源では、発表ページの説明文から引用を補う。
+        if (summary.length < SUMMARY_FILL_THRESHOLD) {
+          summary =
+            extractAnnouncementSummary(html) || summary;
+        }
 
         if (featured.productPageUrl) {
           try {
@@ -75,14 +92,22 @@ async function attachFeaturedImages(
             imageUrl =
               readOpenGraphImage(productHtml, featured.productPageUrl) ??
               imageUrl;
+            if (summary.length < SUMMARY_FILL_THRESHOLD) {
+              summary =
+                extractAnnouncementSummary(productHtml) || summary;
+            }
           } catch {
             imageUrl = imageUrl ?? product.imageUrl;
           }
         }
 
-        return { ...product, imageUrl };
+        return {
+          ...withClippedSummary,
+          imageUrl,
+          summary: summary ? clipAnnouncementSummary(summary) : "",
+        };
       } catch {
-        return product;
+        return withClippedSummary;
       }
     }),
   );

@@ -295,35 +295,66 @@ export function hasumiIconFilename(key: HasumiIconKey): string {
   return HASUMI_ICONS.find((icon) => icon.key === key)?.filename ?? HASUMI_ICONS[0].filename;
 }
 
-/** 紹介文から、ハスミが反応したくなる具体的な売り文句を1節だけ抜き出す。 */
-function extractHighlight(
-  summary: string,
-  feature: Feature | undefined,
-): string | null {
-  const clauses = summary
-    .replace(/\s+/g, " ")
-    .split(/(?<=[。！？])/)
-    .map((clause) => clause.trim())
-    .filter((clause) => clause.length >= 8);
-  const specPattern =
-    /\d[\d,.]*\s*(?:g|kg|cm|mm|m|L|W|時間|分|段階|色|人用|人|枚|本|個|ルーメン|lm)/;
-  const target =
-    (feature
-      ? clauses.find((clause) =>
-          feature.keywords.some((keyword) => clause.includes(keyword)),
-        )
-      : undefined) ??
-    clauses.find((clause) => specPattern.test(clause)) ??
-    null;
-  if (!target) {
-    return null;
-  }
-  const cleaned = target.replace(/[。！？]$/, "").replace(/(です|ます)$/, "");
+const SPEC_PATTERN =
+  /\d[\d,.]*\s*(?:g|kg|cm|mm|m|L|W|時間|分|段階|色|人用|人|枚|本|個|ルーメン|lm)/;
+
+function clipClause(clause: string): string {
+  const cleaned = clause.replace(/[。！？]$/, "").replace(/(です|ます)$/, "");
   if (cleaned.length <= 34) {
     return cleaned;
   }
   const cut = cleaned.lastIndexOf("、", 34);
   return cut >= 16 ? cleaned.slice(0, cut) : `${cleaned.slice(0, 34)}…`;
+}
+
+/**
+ * 発表文を熟読して、ハスミが反応する具体的な売り文句を最大2節抜き出す。
+ * 1つ目は特徴キーワードかスペックを含む節、2つ目は別の節から拾い、
+ * コメントが発表の内容に即したものになるようにする。
+ */
+function extractHighlights(
+  summary: string,
+  features: Feature[],
+): string[] {
+  const clauses = summary
+    .replace(/\s+/g, " ")
+    .split(/(?<=[。！？])/)
+    .map((clause) => clause.trim())
+    .filter((clause) => clause.length >= 8);
+
+  const picked: string[] = [];
+  const take = (clause: string | undefined) => {
+    if (clause && !picked.includes(clause)) {
+      picked.push(clause);
+    }
+  };
+
+  take(
+    (features[0]
+      ? clauses.find((clause) =>
+          features[0].keywords.some((keyword) => clause.includes(keyword)),
+        )
+      : undefined) ?? clauses.find((clause) => SPEC_PATTERN.test(clause)),
+  );
+  take(
+    (features[1]
+      ? clauses.find((clause) =>
+          features[1].keywords.some((keyword) => clause.includes(keyword)),
+        )
+      : undefined) ??
+      clauses.find(
+        (clause) => !picked.includes(clause) && SPEC_PATTERN.test(clause),
+      ) ??
+      clauses.find(
+        (clause) =>
+          !picked.includes(clause) &&
+          FEATURES.some((feature) =>
+            feature.keywords.some((keyword) => clause.includes(keyword)),
+          ),
+      ),
+  );
+
+  return picked.map(clipClause);
 }
 
 /** 商品名と説明文から、ハスミのひとこと（所感＋使い方の案）を組み立てる。 */
@@ -343,10 +374,12 @@ export function buildHasumiComment(input: {
   const seed = seedOf(`${input.title}#${input.index}`);
 
   const parts = [pick(category.impressions, seed)];
-  const highlight = extractHighlight(input.summary, features[0]);
+  const [highlight, secondHighlight] = extractHighlights(input.summary, features);
   if (highlight && features[0]) {
     parts.push(`紹介文の「${highlight}」ってところがいいな。${features[0].reaction}`);
-    if (features[1]) {
+    if (secondHighlight) {
+      parts.push(`あと「${secondHighlight}」も気になるところ。`);
+    } else if (features[1]) {
       parts.push(features[1].reaction);
     }
   } else if (features[0]) {
@@ -356,6 +389,9 @@ export function buildHasumiComment(input: {
     }
   } else if (highlight) {
     parts.push(`紹介文の「${highlight}」ってところ、気になるなぁ。`);
+    if (secondHighlight) {
+      parts.push(`あと「${secondHighlight}」も見逃せないな。`);
+    }
   } else {
     parts.push(NO_FEATURE_REACTION);
   }

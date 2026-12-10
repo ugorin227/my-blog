@@ -30,6 +30,10 @@ import {
 import { buildCampingGearPayload } from "./publish";
 import { pickFeaturedImage } from "./images";
 import {
+  clipAnnouncementSummary,
+  extractAnnouncementSummary,
+} from "./summary";
+import {
   hostOfficialImages,
   MediaPermissionError,
   officialImageMarkup,
@@ -807,6 +811,78 @@ test("ハスミのひとことはカテゴリと特徴を拾い、体験は作�
     index: 2,
   });
   assert.ok(unknown.length >= 80);
+});
+
+test("発表文の引用は約200文字に整い、発表ページからも補える", () => {
+  const long = Array.from(
+    { length: 12 },
+    (_, index) => `特徴その${index + 1}として細部まで工夫を凝らした作りになっています`,
+  ).join("。") + "。";
+  const clipped = clipAnnouncementSummary(long);
+  assert.ok(clipped.length >= 150 && clipped.length <= 240, `長さ: ${clipped.length}`);
+  assert.ok(clipped.endsWith("。"));
+
+  const short = clipAnnouncementSummary("短い発表文です。このまま載せます。");
+  assert.equal(short, "短い発表文です。このまま載せます。");
+
+  const fromMeta = extractAnnouncementSummary(
+    `<meta property="og:description" content="${"ページの説明文です。".repeat(10)}">`,
+  );
+  assert.ok(fromMeta.length >= 60);
+
+  const fromParagraphs = extractAnnouncementSummary(
+    `<p>メニュー</p><p>${"本文の段落から拾う説明文です。".repeat(6)}</p>`,
+  );
+  assert.ok(fromParagraphs.includes("本文の段落"));
+});
+
+test("ハスミのひとことは発表文の具体的な2点を拾う", () => {
+  const comment = buildHasumiComment({
+    title: "軽量アルミテーブル",
+    summary:
+      "アルミ天板で軽量に仕上げたテーブルです。重量は約850gで、収納時は厚さ5cmまで薄くなります。高さは2段階に調整できます。",
+    index: 0,
+  });
+  assert.match(comment, /紹介文の「/);
+  assert.match(comment, /あと「/);
+  assert.match(comment, /850g|5cm|軽量/);
+});
+
+test("要約のない商品は発表ページから引用を補い、コメントも内容に即す", async () => {
+  const description =
+    "全方向から炎を楽しめる薪ストーブです。本体はステンレス製で重量は約12kg、大きな薪もそのまま入ります。冬キャンプの暖房と調理を1台でまかなえる設計で、煙突は分割式のためコンパクトに収納できます。テントの外で使う際も火の粉が飛びにくい構造を採用しました。";
+  const result = await runWeeklyCampingGearPost({
+    now,
+    dryRun: true,
+    sources: [
+      source({
+        parse: () => [
+          raw({
+            title: "薪ストーブ「アルマ」を新発売",
+            url: "https://example.com/products/stove",
+            dateText: "2026-09-25",
+            summary: "",
+          }),
+        ],
+      }),
+    ],
+    fetchText: async (url) => {
+      if (url.includes("stove")) {
+        return `<meta property="og:description" content="${description}"><h1>薪ストーブ</h1>`;
+      }
+      return "<html></html>";
+    },
+    loadPostedUrls: async () => new Set<string>(),
+  });
+
+  assert.equal(result.reason, "dry_run");
+  const content = result.content ?? "";
+  // 引用が入り、ハスミのひとことより前に置かれる。
+  const quoteIndex = content.indexOf("全方向から炎を楽しめる");
+  const hasumiIndex = content.indexOf("泊ハスミ");
+  assert.ok(quoteIndex >= 0 && hasumiIndex > quoteIndex);
+  // コメントは発表文の具体的な一節を引用している。
+  assert.match(content, /紹介文の「/);
 });
 
 test("ハスミのアイコンは笑顔・大笑い・ウインクを順に回す", () => {
