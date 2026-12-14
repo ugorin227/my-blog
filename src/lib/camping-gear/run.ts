@@ -1,12 +1,18 @@
 import { fetchAmazonBestsellers } from "@/lib/camping-gear/amazon";
 import { buildAmazonBestsellersPost, buildGearPost } from "@/lib/camping-gear/article";
 import { qualifyProduct } from "@/lib/camping-gear/filter";
-import { pickFeaturedImage, readOpenGraphImage } from "@/lib/camping-gear/images";
+import {
+  findProductPageLink,
+  pickFeaturedImage,
+  readOpenGraphImage,
+} from "@/lib/camping-gear/images";
 import {
   clipAnnouncementSummary,
   extractAnnouncementSummary,
-  SUMMARY_FILL_THRESHOLD,
+  extractPdfSummary,
+  isUsableSummary,
 } from "@/lib/camping-gear/summary";
+import { extractPdfText, looksLikeJapaneseText } from "@/lib/camping-gear/pdf";
 import { PublishConfigError } from "@/lib/camping-gear/publish";
 import { selectProducts } from "@/lib/camping-gear/select";
 import { fetchSourceText, GEAR_SOURCES } from "@/lib/camping-gear/sources";
@@ -26,6 +32,7 @@ type RunOptions = {
   dryRun?: boolean;
   sources?: SourceDefinition[];
   fetchText?: (url: string) => Promise<string>;
+  fetchBinary?: (url: string) => Promise<Uint8Array>;
   loadPostedUrls?: () => Promise<Set<string>>;
   loadPostedHistory?: () => Promise<PostedHistory>;
   loadAmazonBestsellers?: () => Promise<AmazonPick[]>;
@@ -59,31 +66,50 @@ function isPdf(url: string): boolean {
   }
 }
 
+async function fetchBinaryDefault(url: string): Promise<Uint8Array> {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  return new Uint8Array(await response.arrayBuffer());
+}
+
 async function attachFeaturedImages(
   products: GearProduct[],
   fetchText: (url: string) => Promise<string>,
+  fetchBinary: (url: string) => Promise<Uint8Array> = fetchBinaryDefault,
 ): Promise<GearProduct[]> {
   return Promise.all(
     products.map(async (product) => {
       // 引用（公式発表の要約）は全商品で約200文字にそろえる。
-      const withClippedSummary = {
-        ...product,
-        summary: product.summary ? clipAnnouncementSummary(product.summary) : "",
-      };
+      // 情報源の要約が短い・挨拶文などが混ざる・途中で切れている場合は
+      // 使えない扱いにして、発表ページやPDFから取り直す。
+      const sourceSummary = product.summary ?? "";
+      let summary = isUsableSummary(sourceSummary)
+        ? clipAnnouncementSummary(sourceSummary)
+        : "";
+
       if (isPdf(product.url)) {
-        return withClippedSummary;
+        if (!summary) {
+          try {
+            const text = extractPdfText(await fetchBinary(product.url));
+            if (looksLikeJapaneseText(text)) {
+              summary = clipAnnouncementSummary(extractPdfSummary(text));
+            }
+          } catch {
+            // PDFが読めなければ引用なしのままにする。
+          }
+        }
+        return { ...product, summary };
       }
 
       try {
         const html = await fetchText(product.url);
         const featured = pickFeaturedImage(html, product.url, product.title);
         let imageUrl = featured.imageUrl ?? product.imageUrl;
-        let summary = withClippedSummary.summary;
 
-        // 要約を持たない情報源では、発表ページの説明文から引用を補う。
-        if (summary.length < SUMMARY_FILL_THRESHOLD) {
-          summary =
-            extractAnnouncementSummary(html) || summary;
+        if (!summary) {
+          summary = extractAnnouncementSummary(html);
         }
 
         if (featured.productPageUrl) {
@@ -92,22 +118,35 @@ async function attachFeaturedImages(
             imageUrl =
               readOpenGraphImage(productHtml, featured.productPageUrl) ??
               imageUrl;
-            if (summary.length < SUMMARY_FILL_THRESHOLD) {
-              summary =
-                extractAnnouncementSummary(productHtml) || summary;
+            if (!summary) {
+              summary = extractAnnouncementSummary(productHtml);
             }
           } catch {
             imageUrl = imageUrl ?? product.imageUrl;
           }
         }
 
+        // 発売日の案内のように発表ページに本文が無い場合は、
+        // ページ内の商品ページリンクを辿って説明文を取る。
+        if (!summary) {
+          const productLink = findProductPageLink(html, product.url);
+          if (productLink && productLink !== featured.productPageUrl) {
+            try {
+              const productHtml = await fetchText(productLink);
+              summary = extractAnnouncementSummary(productHtml);
+            } catch {
+              // 辿れなければ引用なしのままにする。
+            }
+          }
+        }
+
         return {
-          ...withClippedSummary,
+          ...product,
           imageUrl,
           summary: summary ? clipAnnouncementSummary(summary) : "",
         };
       } catch {
-        return withClippedSummary;
+        return { ...product, summary };
       }
     }),
   );
@@ -332,6 +371,7 @@ export async function runWeeklyCampingGearPost(
   const selected = await attachFeaturedImages(
     selectProducts(matched, history.urls),
     fetchText,
+    options.fetchBinary,
   );
   const base = {
     dryRun,

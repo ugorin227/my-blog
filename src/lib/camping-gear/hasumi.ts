@@ -334,7 +334,19 @@ function extractHighlights(
       ? clauses.find((clause) =>
           features[0].keywords.some((keyword) => clause.includes(keyword)),
         )
-      : undefined) ?? clauses.find((clause) => SPEC_PATTERN.test(clause)),
+      : undefined) ??
+      clauses.find((clause) => SPEC_PATTERN.test(clause)) ??
+      // 特徴もスペックも拾えないときは、本文らしい一番長い節を拾い、
+      // 定型文ではなく発表の内容に触れるコメントにする。
+      (features.length === 0
+        ? clauses
+            .filter(
+              (clause) =>
+                clause.length >= 12 &&
+                !/(株式会社|有限会社|平素は|ご愛顧)/.test(clause),
+            )
+            .sort((a, b) => b.length - a.length)[0]
+        : undefined),
   );
   take(
     (features[1]
@@ -364,10 +376,15 @@ export function buildHasumiComment(input: {
   index: number;
 }): string {
   const haystack = `${input.title} ${input.summary}`;
+  // カテゴリはまず商品名（タイトル）で決め、無ければ説明文で補う。
   const category =
     CATEGORIES.find((candidate) =>
-      candidate.keywords.some((keyword) => haystack.includes(keyword)),
-    ) ?? GENERIC_CATEGORY;
+      candidate.keywords.some((keyword) => input.title.includes(keyword)),
+    ) ??
+    CATEGORIES.find((candidate) =>
+      candidate.keywords.some((keyword) => input.summary.includes(keyword)),
+    ) ??
+    GENERIC_CATEGORY;
   const features = FEATURES.filter((candidate) =>
     candidate.keywords.some((keyword) => haystack.includes(keyword)),
   ).slice(0, 2);

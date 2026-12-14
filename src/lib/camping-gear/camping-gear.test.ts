@@ -30,8 +30,10 @@ import {
 import { buildCampingGearPayload } from "./publish";
 import { pickFeaturedImage } from "./images";
 import {
+  cleanAnnouncementText,
   clipAnnouncementSummary,
   extractAnnouncementSummary,
+  isUsableSummary,
 } from "./summary";
 import {
   hostOfficialImages,
@@ -834,6 +836,81 @@ test("発表文の引用は約200文字に整い、発表ページからも補�
     `<p>メニュー</p><p>${"本文の段落から拾う説明文です。".repeat(6)}</p>`,
   );
   assert.ok(fromParagraphs.includes("本文の段落"));
+});
+
+test("挨拶文や途中で切れた要約は使えない扱いにし、定型文を除いて整える", () => {
+  assert.equal(
+    isUsableSummary(
+      "平素は、ユニフレーム製品をご愛顧いただき誠にありがとうございます。新商品の発売日決定につきまして、下記の通りご案内いたします。",
+    ),
+    false,
+  );
+  assert.equal(
+    isUsableSummary("ビーズ株式会社が展開するブランドは、火回りカテゴリーの待望の新作として、卓上で本格的な調理が楽"),
+    false,
+  );
+  assert.equal(
+    isUsableSummary(
+      "全方向から炎を楽しめる薪ストーブです。本体はステンレス製で重量は約12kg、大きな薪もそのまま入ります。冬キャンプの暖房と調理を1台でまかなえます。",
+    ),
+    true,
+  );
+  const cleaned = cleanAnnouncementText(
+    "平素はご愛顧いただき誠にありがとうございます。新しいテントが登場しました。詳しくは https://example.com/news/1 をご覧ください。The post 新商品 appeared first on Example.",
+  );
+  assert.doesNotMatch(cleaned, /平素は|https?:|The post/);
+  assert.match(cleaned, /新しいテントが登場しました/);
+});
+
+test("PDFのプレスリリースからも引用を補える", async () => {
+  const sentence =
+    "広げるだけで設営できる収束型ベッドです。耐荷重は約120kgで大人もゆったり横になれます。地面から約40cmの高さがあり、冷気の影響を受けにくい仕様です。収納バッグ付きで持ち運びにも便利で、災害への備えとしても活用できます。";
+  const chars = [...new Set(sentence)];
+  const hexOf = (value: string) =>
+    [...value]
+      .map((char) => char.codePointAt(0)!.toString(16).padStart(4, "0"))
+      .join("");
+  const bfchar = chars
+    .map(
+      (char) =>
+        `<${char.codePointAt(0)!.toString(16).padStart(4, "0")}> <${char
+          .codePointAt(0)!
+          .toString(16)
+          .padStart(4, "0")}>`,
+    )
+    .join("\n");
+  const pdf = [
+    "1 0 obj<</Type /Page /Resources <</Font <</F4 4 0 R>>>> /Contents 6 0 R>>endobj",
+    "4 0 obj<</Type /Font /Subtype /Type0 /ToUnicode 5 0 R>>endobj",
+    `5 0 obj<</Length ${bfchar.length + 30}>>stream\n/CIDInit /ProcSet findresource begin 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar\n${bfchar}\nendbfchar end endstream endobj`,
+    `6 0 obj<</Length 60>>stream\nBT /F4 12 Tf <${hexOf(sentence)}> Tj ET\nendstream endobj`,
+    "",
+  ].join("\n");
+  const bytes = new TextEncoder().encode(pdf);
+
+  const result = await runWeeklyCampingGearPost({
+    now,
+    dryRun: true,
+    sources: [
+      source({
+        parse: () => [
+          raw({
+            title: "ハイコット「クイックベッド」を新発売",
+            url: "https://example.com/news/press.pdf",
+            dateText: "2026-09-25",
+            summary: "",
+          }),
+        ],
+      }),
+    ],
+    fetchText: async () => "<html></html>",
+    fetchBinary: async () => bytes,
+    loadPostedUrls: async () => new Set<string>(),
+  });
+
+  assert.equal(result.reason, "dry_run");
+  assert.match(result.content ?? "", /広げるだけで設営できる収束型ベッドです/);
+  assert.match(result.content ?? "", /紹介文の「/);
 });
 
 test("ハスミのひとことは発表文の具体的な2点を拾う", () => {

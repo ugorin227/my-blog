@@ -158,6 +158,17 @@ export function readOpenGraphImage(html: string, pageUrl: string): string | null
   return usableImageUrl(readMeta(html, "og:image"), pageUrl);
 }
 
+/** 発表ページ内にある商品ページへのリンクを1件返す（発売案内などから辿る用）。 */
+export function findProductPageLink(html: string, pageUrl: string): string | null {
+  for (const href of html.matchAll(/href="([^"]+)"/gi)) {
+    const absolute = safeHttpUrl(resolveUrl(href[1], pageUrl));
+    if (absolute && SINGLE_PRODUCT_PATH.test(absolute) && absolute !== pageUrl) {
+      return absolute;
+    }
+  }
+  return null;
+}
+
 export function pickFeaturedImage(
   html: string,
   pageUrl: string,
