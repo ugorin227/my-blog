@@ -18,6 +18,155 @@ const BOILERPLATE =
 const GREETING_SENTENCE = /平素は|ご愛顧|いつも.{0,12}ご利用|誠にありがとうございます/;
 const CORPORATE_SENTENCE = /(株式会社|有限会社).{0,60}(本社|代表取締役)/;
 const ENGLISH_BOILERPLATE = /The post|appeared first on|Read more/i;
+const SENTENCE_END = /[。！？][」』）)]?$/;
+const GENERIC_TITLE_SEGMENTS = new Set([
+  "新商品",
+  "新製品",
+  "お知らせ",
+  "発売日決定",
+  "発売日決定のお知らせ",
+  "コラボレーション",
+]);
+
+export type AnnouncementProductRef = {
+  brand?: string;
+  title: string;
+};
+
+export type AnnouncementSummaryContext = {
+  brand?: string;
+  title?: string;
+  otherProducts?: AnnouncementProductRef[];
+};
+
+export type AnnouncementSummaryIssue =
+  | "empty"
+  | "too_short"
+  | "boilerplate"
+  | "url"
+  | "missing_sentence_ending"
+  | "headline_repetition"
+  | "cross_product_contamination";
+
+/** 商品名や見出しの比較用に、空白と句読点を取り除く。 */
+export function normalizeAnnouncementText(value: string): string {
+  return value
+    .replace(/\s+/g, "")
+    .replace(/[。、「」『』【】\[\]()（）:：|｜/／・,，]/g, "")
+    .toLowerCase();
+}
+
+function quotedTerms(title: string): string[] {
+  return [...title.matchAll(/[「『]([^」』]{2,40})[」』]/g)]
+    .map((match) => match[1].trim())
+    .filter(Boolean);
+}
+
+function titleCore(product: AnnouncementProductRef): string {
+  let title = product.title.replace(/\s+/g, " ").trim();
+  if (product.brand) {
+    title = title.replaceAll(product.brand, " ");
+  }
+  return title
+    .replace(/\d{4}年\d{1,2}月\d{1,2}日/g, " ")
+    .replace(/(?:を)?(?:新発売|発売|登場|リリース)(?:日)?(?:決定)?(?:のお知らせ)?$/g, " ")
+    .replace(/(?:発売日決定|新商品|新製品)(?:のお知らせ)?$/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** 他商品の商品名・見出しとして識別できる語句を返す。 */
+export function distinctiveTitleTerms(
+  product: AnnouncementProductRef,
+): string[] {
+  const terms = new Set<string>();
+  const add = (value: string | undefined) => {
+    const term = value?.replace(/\s+/g, " ").trim();
+    if (!term) return;
+    const normalized = normalizeAnnouncementText(term);
+    if (normalized.length >= 4 && !GENERIC_TITLE_SEGMENTS.has(normalized)) {
+      terms.add(term);
+    }
+  };
+
+  for (const term of quotedTerms(product.title)) add(term);
+  add(product.title);
+  add(titleCore(product));
+  for (const segment of product.title.split(/[|｜/／:：]/)) {
+    add(segment);
+    add(titleCore({ ...product, title: segment }));
+  }
+  return [...terms];
+}
+
+function isHeadlineRepetition(
+  text: string,
+  product: AnnouncementSummaryContext | undefined,
+): boolean {
+  if (!product?.title) return false;
+  const normalizedText = normalizeAnnouncementText(text);
+  const normalizedTitle = normalizeAnnouncementText(
+    titleCore({ brand: product.brand, title: product.title }),
+  );
+  if (!normalizedTitle) return false;
+  if (normalizedText === normalizedTitle) return true;
+
+  const withoutTitle = normalizedText.split(normalizedTitle).join("");
+  const occurrences = normalizedText.split(normalizedTitle).length - 1;
+  if (occurrences > 0 && withoutTitle.length < 30) return true;
+  if (occurrences >= 2 && withoutTitle.length < 50) return true;
+
+  const sentences = text
+    .split(/(?<=[。！？])/)
+    .map((sentence) => normalizeAnnouncementText(sentence))
+    .filter(Boolean);
+  return (
+    sentences.length > 0 &&
+    sentences.every(
+      (sentence) =>
+        sentence === normalizedTitle || normalizedTitle.includes(sentence),
+    )
+  );
+}
+
+/**
+ * 引用の品質ゲート。問題の種類を返し、空配列なら採用できる。
+ * - 文末（。！？）で終わること。読点・コロン・省略記号止まりは不可。
+ * - 見出し文そのものの繰り返しだけになっていないこと。
+ * - 同じ記事の他商品の商品名・見出し語句が混入していないこと。
+ */
+export function validateAnnouncementSummary(
+  value: string,
+  context: AnnouncementSummaryContext = {},
+): AnnouncementSummaryIssue[] {
+  const text = value.trim();
+  const issues = new Set<AnnouncementSummaryIssue>();
+  if (!text) {
+    return ["empty"];
+  }
+  if (text.length < SUMMARY_FILL_THRESHOLD) issues.add("too_short");
+  if (
+    GREETING_SENTENCE.test(text) ||
+    ENGLISH_BOILERPLATE.test(text) ||
+    stripBoilerplateSentences(text) !== text
+  ) {
+    issues.add("boilerplate");
+  }
+  if (/https?:\/\//.test(text)) issues.add("url");
+  if (!SENTENCE_END.test(text)) issues.add("missing_sentence_ending");
+  if (isHeadlineRepetition(text, context)) {
+    issues.add("headline_repetition");
+  }
+
+  const normalizedText = normalizeAnnouncementText(text);
+  const contaminated = (context.otherProducts ?? []).some((other) =>
+    distinctiveTitleTerms(other).some((term) =>
+      normalizedText.includes(normalizeAnnouncementText(term)),
+    ),
+  );
+  if (contaminated) issues.add("cross_product_contamination");
+  return [...issues];
+}
 
 /** 挨拶文・会社概要・英字の定型文など、引用の本文ではない文を取り除く。 */
 export function stripBoilerplateSentences(value: string): string {
@@ -63,21 +212,11 @@ export function cleanAnnouncementText(value: string): string {
  * 挨拶文や定型文が混ざるもの、文の途中で切れているものは使えない扱いにし、
  * 発表ページ（またはPDF）から取り直す。
  */
-export function isUsableSummary(value: string): boolean {
-  const text = value.trim();
-  if (text.length < SUMMARY_FILL_THRESHOLD) {
-    return false;
-  }
-  if (GREETING_SENTENCE.test(text) || ENGLISH_BOILERPLATE.test(text)) {
-    return false;
-  }
-  if (/https?:\/\//.test(text)) {
-    return false;
-  }
-  if (text.length < SUMMARY_MIN_LENGTH && !/[。！？]$/.test(text)) {
-    return false;
-  }
-  return true;
+export function isUsableSummary(
+  value: string,
+  context: AnnouncementSummaryContext = {},
+): boolean {
+  return validateAnnouncementSummary(value, context).length === 0;
 }
 
 /**
@@ -125,16 +264,13 @@ export function clipAnnouncementSummary(value: string): string {
     head.lastIndexOf("！"),
     head.lastIndexOf("？"),
   );
-  if (sentenceEnd >= SUMMARY_MIN_LENGTH - 1) {
+  if (sentenceEnd >= SUMMARY_FILL_THRESHOLD - 1) {
     return head.slice(0, sentenceEnd + 1);
   }
 
-  const clauseEnd = head.lastIndexOf("、", SUMMARY_TARGET_LENGTH);
-  if (clauseEnd >= SUMMARY_MIN_LENGTH) {
-    return `${head.slice(0, clauseEnd)}…`;
-  }
-
-  return `${text.slice(0, SUMMARY_TARGET_LENGTH).trim()}…`;
+  // 文末まで切り取れない要約は、読点や省略記号でごまかさず不採用にする。
+  // 呼び出し側が発表ページなどから完全な文を取り直す。
+  return "";
 }
 
 function metaContent(html: string, key: string): string {
