@@ -27,10 +27,12 @@ import {
 } from "./eyecatch";
 import {
   buildHasumiComment,
+  hasFoodDrinkForbiddenClosing,
   hasumiCommentMarkup,
   hasumiDrinkKind,
   hasumiIconKeyForIndex,
   hostHasumiIcons,
+  isHasumiCommentClosingAllowed,
   isHasumiCommentOpeningGrounded,
 } from "./hasumi";
 import { buildCampingGearPayload } from "./publish";
@@ -925,6 +927,79 @@ test("ノンアルコール飲料と食べ物は試してみたい願望だけ�
     index: 0,
   });
   assert.doesNotMatch(tent, /飲んでみた|食べてみた|飲酒運転/);
+});
+
+test("食品・飲料のハスミコメントには店頭・実物・サイズ確認の締めを入れない", () => {
+  const forbidden = /店頭|実物を見|サイズを[^。！？]*(?:確認|見|チェック)|サイズ[^。！？]*確認/;
+  const products = [
+    {
+      title: "岩の原葡萄園コラボ 50周年記念ワインを発売",
+      summary:
+        "自社畑で栽培されたマスカット・ベーリーAを100％使用し、29か月の樽熟成を経て仕上げた、深みのあるフルボディの赤ワインです。",
+    },
+    {
+      title: "新潟4酒蔵とコラボした100mlパウチ日本酒を発売",
+      summary:
+        "地元新潟県内の4つの酒蔵とコラボレーション。「福顔」「麒麟山」「津南」「北雪」の日本酒を、アウトドアにも持ち運びやすい100mlパウチで発売します。",
+    },
+    {
+      title: "ドリップコーヒーを新発売",
+      summary: "焙煎したての豆の香りが楽しめるドリップコーヒーです。深煎りのコクとすっきりした後味が特徴です。",
+    },
+    {
+      title: "レトルトカレーを新発売",
+      summary: "温めるだけで食べられるレトルトカレーです。スパイスの香りと野菜の旨みが特徴です。",
+    },
+  ];
+  // 締めの候補はシードで変わるため、複数インデックスで確かめる。
+  for (const product of products) {
+    for (let index = 0; index < 10; index += 1) {
+      const comment = buildHasumiComment({ ...product, index });
+      assert.doesNotMatch(comment, forbidden, `${product.title} #${index}: ${comment}`);
+      assert.equal(hasFoodDrinkForbiddenClosing(comment), false);
+      assert.equal(isHasumiCommentClosingAllowed(comment, product), true);
+    }
+  }
+});
+
+test("締めのゲートは食品・飲料だけを対象にし、他カテゴリには適用しない", () => {
+  const wine = {
+    title: "岩の原葡萄園コラボ 50周年記念ワインを発売",
+    summary: "自社畑で栽培されたマスカット・ベーリーAを100％使用した赤ワインです。",
+  };
+  assert.equal(
+    isHasumiCommentClosingAllowed(
+      "気になるなぁ。まずは店頭で実物を見てみたいな。",
+      wine,
+    ),
+    false,
+  );
+  assert.equal(
+    isHasumiCommentClosingAllowed(
+      "気になるなぁ。使う前に、サイズと使い方をもう一回確認しておこうっと。",
+      wine,
+    ),
+    false,
+  );
+  assert.equal(
+    isHasumiCommentClosingAllowed(
+      "気になるなぁ。次のキャンプで使う場面を想像しながら、じっくり検討したい。",
+      wine,
+    ),
+    true,
+  );
+  // テントなど他カテゴリでは、店頭で実物を見る締めも従来どおり許される。
+  const tent = {
+    title: "ワンタッチテント アルファ",
+    summary: "ワンタッチで設営できてコンパクトに収納できるテントです。",
+  };
+  assert.equal(
+    isHasumiCommentClosingAllowed(
+      "気になるなぁ。まずは店頭で実物を見てみたいな。",
+      tent,
+    ),
+    true,
+  );
 });
 
 test("発表文の引用は約200文字に整い、発表ページからも補える", () => {
