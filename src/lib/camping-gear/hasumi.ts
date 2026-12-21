@@ -23,6 +23,9 @@ import { escapeHtml } from "@/lib/camping-gear/text";
  * 食品・飲料のコメントの締めには、「店頭で実物を見てみたい」「サイズを
  * 確認したい」の類は入れない（店頭で実物を見たりサイズを確かめたりする
  * 商品ではないため）。他カテゴリの締めは従来どおり。
+ * また食品・飲料では、飲み物に「使う」、「検討する」、「道具」といった
+ * ギア向けの定型表現も使わず、「次のキャンプで私も飲んでみようかな？」
+ * のような、飲む・食べる行為に合った自然な言い回しにする。
  */
 
 export const HASUMI_ICONS = [
@@ -430,9 +433,38 @@ export function hasFoodDrinkForbiddenClosing(comment: string): boolean {
   return matchesFoodDrinkForbiddenClosing(comment);
 }
 
+// 食品・飲料では使わないギア向けの定型表現。飲み物・食べ物を「使う」
+// 「検討する」「道具」と扱う言い回しは、飲む・食べる行為にそぐわない。
+const FOOD_DRINK_GEAR_PHRASE_PATTERNS: RegExp[] = [
+  /使う場面/,
+  /使う前に/,
+  /使ってみたい/,
+  /使い方/,
+  /検討したい/,
+  /道具/,
+  /サイズと重さ/,
+];
+
+function matchesFoodDrinkGearPhrase(text: string): boolean {
+  return FOOD_DRINK_GEAR_PHRASE_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+/** 食品・飲料のコメントに、ギア向けの定型表現が含まれているか。 */
+export function hasFoodDrinkGearPhrase(comment: string): boolean {
+  return matchesFoodDrinkGearPhrase(comment);
+}
+
+// 食品・飲料で避ける表現（締めの禁則とギア向け定型表現）の合算判定。
+function matchesFoodDrinkNgPhrase(text: string): boolean {
+  return (
+    matchesFoodDrinkForbiddenClosing(text) || matchesFoodDrinkGearPhrase(text)
+  );
+}
+
 /**
  * 食品・飲料のコメントに「店頭で実物を見たい」「サイズを確認したい」の
- * 類が含まれていないかを検証する。他カテゴリの商品は対象外（常に可）。
+ * 類や、「使う場面」「検討したい」「道具」などのギア向け定型表現が
+ * 含まれていないかを検証する。他カテゴリの商品は対象外（常に可）。
  */
 export function isHasumiCommentClosingAllowed(
   comment: string,
@@ -441,19 +473,34 @@ export function isHasumiCommentClosingAllowed(
   if (!hasumiDrinkKind(input)) {
     return true;
   }
-  return !matchesFoodDrinkForbiddenClosing(comment);
+  return !matchesFoodDrinkNgPhrase(comment);
 }
 
 function stripFoodDrinkForbiddenSentences(comment: string): string {
   return (comment.match(/[^。！？]+[。！？]?/g) ?? [])
-    .filter((sentence) => !matchesFoodDrinkForbiddenClosing(sentence))
+    .filter((sentence) => !matchesFoodDrinkNgPhrase(sentence))
     .join("");
 }
 
-// 食品・飲料で、カテゴリの使い方案がすべて締めの禁則に触れる場合の受け皿。
-const FOOD_DRINK_SAFE_USAGES = [
-  "次のキャンプで使う場面を想像しながら、じっくり検討したい。",
-  "次のキャンプに持っていく候補メモに入れておこう。",
+// 食品・飲料の締めは、飲む・食べる行為に合った自然な言い回しにする。
+// ギア向けの使い方案や締め（候補メモ、口コミチェックなど）は使わない。
+const DRINK_TAILS = [
+  "次のキャンプで私も飲んでみようかな？",
+  "キャンプの夜に、まったり飲んでみたいな。",
+  "車中泊の夜のお供に飲んでみたいな。",
+  "次のキャンプに持って行って飲んでみたいな。",
+];
+
+const FOOD_TAILS = [
+  "次のキャンプで食べてみようかな？",
+  "キャンプごはんのときに食べてみたいな。",
+  "次のキャンプのお楽しみに食べてみたいな。",
+];
+
+// 食品・飲料で、カテゴリの所感がすべてギア向け表現に触れる場合の受け皿。
+const FOOD_DRINK_IMPRESSIONS = [
+  "新商品って聞くだけでワクワクしちゃう。",
+  "キャンプで味わう一杯や一品って、特別な感じがするんだよね。",
 ];
 
 function seedOf(value: string): number {
@@ -624,13 +671,27 @@ export function buildHasumiComment(input: {
   ).slice(0, 2);
   const seed = seedOf(`${input.title}#${input.index}`);
 
+  const drinkKind = hasumiDrinkKind(input);
+
   const [highlight, secondHighlight] = extractHighlights(input.summary, features);
   // 冒頭は必ず商品固有の引用から始める。発表文から引用できない週だけ、
   // 商品名を冒頭に置き、カテゴリ共通の汎用文から始まる形を避ける。
   const opening = highlight
     ? `紹介文の「${highlight}」ってところが気になるなぁ。`
     : `「${titleTerm(input.title)}」の新商品、気になるなぁ。`;
-  const parts = [opening, pick(category.impressions, seed)];
+  // 食品・飲料では、カテゴリの所感からもギア向け表現（「道具」など）を
+  // 除く。すべて除かれる場合は食品・飲料向けの所感に差し替える。
+  const impressionPool = drinkKind
+    ? category.impressions.filter(
+        (impression) => !matchesFoodDrinkNgPhrase(impression),
+      )
+    : category.impressions;
+  const parts = [
+    opening,
+    impressionPool.length > 0
+      ? pick(impressionPool, seed)
+      : pick(FOOD_DRINK_IMPRESSIONS, seed),
+  ];
   if (highlight && features[0]) {
     parts.push(features[0].reaction);
     if (secondHighlight) {
@@ -652,7 +713,6 @@ export function buildHasumiComment(input: {
   }
   // 食品・飲料はカテゴリの使い方案の前に、試してみたい願望を挟む。
   // お酒はそれに加えて飲酒運転NGの一言も添える。
-  const drinkKind = hasumiDrinkKind(input);
   if (drinkKind === "alcohol") {
     parts.push(pick(DRINK_WISHES, seed / 3), pick(ALCOHOL_NOTES, seed / 5));
   } else if (drinkKind === "drink") {
@@ -660,28 +720,20 @@ export function buildHasumiComment(input: {
   } else if (drinkKind === "food") {
     parts.push(pick(FOOD_WISHES, seed / 3));
   }
-  // 食品・飲料では、使い方案と締めの候補から「店頭で実物を見たい」
-  // 「サイズを確認したい」の類を除く。他カテゴリの締めは現行のまま。
-  const usagePool = drinkKind
-    ? category.usages.filter(
-        (usage) => !matchesFoodDrinkForbiddenClosing(usage),
-      )
-    : category.usages;
-  const closingPool = drinkKind
-    ? CLOSINGS.filter((closing) => !matchesFoodDrinkForbiddenClosing(closing))
-    : CLOSINGS;
-  parts.push(
-    usagePool.length > 0
-      ? pick(usagePool, seed / 8)
-      : pick(FOOD_DRINK_SAFE_USAGES, seed / 8),
-  );
-  if (closingPool.length > 0) {
-    parts.push(pick(closingPool, seed / 32));
+  if (drinkKind) {
+    // 食品・飲料の締めはギア向けの使い方案・締めを使わず、飲む・食べる
+    // 行為に合った自然な言い回しで終える。
+    parts.push(
+      pick(drinkKind === "food" ? FOOD_TAILS : DRINK_TAILS, seed / 8),
+    );
+  } else {
+    parts.push(pick(category.usages, seed / 8));
+    parts.push(pick(CLOSINGS, seed / 32));
   }
 
   let comment = parts.join("");
   // 保険：引用など別経由で禁じられた表現が残っていたら、その文を取り除く。
-  if (drinkKind && matchesFoodDrinkForbiddenClosing(comment)) {
+  if (drinkKind && matchesFoodDrinkNgPhrase(comment)) {
     comment = stripFoodDrinkForbiddenSentences(comment);
   }
   if (isHasumiCommentOpeningGrounded(comment, input)) {
