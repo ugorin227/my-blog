@@ -7,7 +7,11 @@ import {
   readAmazonProduct,
   summarizeReviews,
 } from "./amazon";
-import { buildAmazonBestsellersPost, buildGearPost } from "./article";
+import {
+  buildAmazonBestsellersPost,
+  buildGearPost,
+  resolveProductLabel,
+} from "./article";
 import { extractReleaseDate, jstDate, parseFlexibleDate } from "./dates";
 import { qualifyProduct } from "./filter";
 import {
@@ -26,6 +30,7 @@ import {
   hasumiCommentMarkup,
   hasumiIconKeyForIndex,
   hostHasumiIcons,
+  isHasumiCommentOpeningGrounded,
 } from "./hasumi";
 import { buildCampingGearPayload } from "./publish";
 import { pickFeaturedImage } from "./images";
@@ -34,6 +39,7 @@ import {
   clipAnnouncementSummary,
   extractAnnouncementSummary,
   isUsableSummary,
+  validateAnnouncementSummary,
 } from "./summary";
 import {
   hostOfficialImages,
@@ -860,6 +866,152 @@ test("挨拶文や途中で切れた要約は使えない扱いにし、定型�
   );
   assert.doesNotMatch(cleaned, /平素は|https?:|The post/);
   assert.match(cleaned, /新しいテントが登場しました/);
+});
+
+test("引用ゲートは他商品の混入・切断・見出し繰り返しを却下する", () => {
+  const own = { brand: "DOD", title: "チェア「スゴイッス」を新発売" };
+  const other = {
+    brand: "DOD",
+    title: "ピンバッジ「ギアピンバッジセット」を新発売",
+  };
+  const clean =
+    "スゴイッスは4段階の高さ調整ができるアウトドアチェアです。火の粉に強いコットン生地を使っていて、薄型に収納できます。使う場面に合わせて姿勢を変えられます。";
+  assert.deepEqual(
+    validateAnnouncementSummary(clean, { ...own, otherProducts: [other] }),
+    [],
+  );
+  assert.ok(
+    validateAnnouncementSummary(
+      `人気ギアを再現した「ギアピンバッジセット」を新発売しました。${clean}`,
+      { ...own, otherProducts: [other] },
+    ).includes("cross_product_contamination"),
+  );
+  assert.ok(
+    validateAnnouncementSummary("ギアピンバッジセット：アツマレピョンズ：", {
+      ...other,
+      otherProducts: [own],
+    }).includes("missing_sentence_ending"),
+  );
+  assert.ok(
+    validateAnnouncementSummary(
+      "ギアピンバッジセット。ギアピンバッジセット。",
+      { ...other, otherProducts: [own] },
+    ).includes("headline_repetition"),
+  );
+});
+
+test("混入した引用はその商品の発表ページから取り直す", async () => {
+  const chairSummary =
+    "スゴイッスは4段階の高さ調整ができるアウトドアチェアです。火の粉に強いコットン生地を使っていて、薄型に収納できます。焚き火から星空観賞まで幅広く使えます。";
+  const badgeSummary =
+    "ギアピンバッジセットは人気ギアを細部まで再現したミニチュアピンバッジです。本体は約2センチから3.6センチで、バッグや服に付けられます。";
+  const result = await runWeeklyCampingGearPost({
+    now,
+    dryRun: true,
+    sources: [
+      source({
+        id: "dod-chair",
+        brand: "DOD",
+        parse: () => [
+          raw({
+            title: "チェア「スゴイッス」を新発売",
+            url: "https://example.com/products/chair",
+            dateText: "2026-09-25",
+            summary: `人気ギアを再現した「ギアピンバッジセット」を新発売しました。${chairSummary}`,
+          }),
+        ],
+      }),
+      source({
+        id: "dod-badge",
+        brand: "DOD",
+        parse: () => [
+          raw({
+            title: "ピンバッジ「ギアピンバッジセット」を新発売",
+            url: "https://example.com/products/badge",
+            dateText: "2026-09-25",
+            summary: badgeSummary,
+          }),
+        ],
+      }),
+    ],
+    fetchText: async (url) => {
+      if (url.includes("/chair")) {
+        return `<meta property="og:description" content="${chairSummary}">`;
+      }
+      if (url.includes("/badge")) {
+        return `<meta property="og:description" content="${badgeSummary}">`;
+      }
+      return "<html></html>";
+    },
+    loadPostedUrls: async () => new Set<string>(),
+  });
+
+  assert.equal(result.reason, "dry_run");
+  assert.match(result.content ?? "", /4段階の高さ調整/);
+  assert.doesNotMatch(
+    result.content ?? "",
+    /人気ギアを再現した「ギアピンバッジセット」を新発売しました。スゴイッス/,
+  );
+});
+
+test("ハスミコメントの冒頭は商品固有の引用で検証できる", () => {
+  const input = {
+    title: "KIYORA MOKUタオル",
+    summary:
+      "抗菌機能と備長炭の糸による消臭機能を備えたタオルです。薄くて軽く、乾きやすい使いやすさも特徴です。",
+    index: 0,
+  };
+  const comment = buildHasumiComment(input);
+  assert.equal(isHasumiCommentOpeningGrounded(comment, input), true);
+  assert.match(comment, /^紹介文の「/);
+  assert.equal(
+    isHasumiCommentOpeningGrounded(
+      "火を囲む時間って、キャンプのハイライトだと思うんだよね。タオルは毎日使います。",
+      input,
+    ),
+    false,
+  );
+});
+
+test("冒頭リストはブランド名だけにせず実際の商品名を取り直す", () => {
+  assert.equal(
+    resolveProductLabel({
+      brand: "キャプテンスタッグ",
+      title: "キャプテンスタッグ",
+      summary:
+        "岩の原葡萄園コラボ 50周年記念ワインを発売します。葡萄の香りを楽しめる限定商品です。",
+    }),
+    "岩の原葡萄園コラボ 50周年記念ワイン",
+  );
+  assert.equal(
+    resolveProductLabel({
+      brand: "DOD",
+      title: "DOD",
+      summary:
+        "人気ギアを再現した『ギアピンバッジセット』を新発売しました。バッグや服に付けられます。",
+    }),
+    "ギアピンバッジセット",
+  );
+
+  const draft = buildGearPost(
+    [
+      product({
+        brand: "キャプテンスタッグ",
+        title: "キャプテンスタッグ",
+        summary:
+          "岩の原葡萄園コラボ 50周年記念ワインを発売します。葡萄の香りを楽しめる限定商品です。",
+      }),
+    ],
+    now,
+  );
+  assert.match(
+    draft.content,
+    /<li>キャプテンスタッグ：岩の原葡萄園コラボ 50周年記念ワイン<\/li>/,
+  );
+  assert.doesNotMatch(
+    draft.content,
+    /<li>キャプテンスタッグ：キャプテンスタッグ<\/li>/,
+  );
 });
 
 test("PDFのプレスリリースからも引用を補える", async () => {
