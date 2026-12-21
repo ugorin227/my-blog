@@ -369,6 +369,56 @@ function extractHighlights(
   return picked.map(clipClause);
 }
 
+function looseText(value: string): string {
+  return value
+    .replace(/\s+/g, "")
+    .replace(/[。、「」『』【】\[\]()（）:：|｜/／・,，…]/g, "")
+    .toLowerCase();
+}
+
+function titleTerm(title: string): string {
+  const quoted = title.match(/[「『]([^」』]{2,32})[」』]/)?.[1];
+  if (quoted) return quoted;
+  return title
+    .replace(/\s+/g, " ")
+    .replace(/(?:を)?(?:新発売|発売|登場|リリース)(?:日)?(?:決定)?(?:のお知らせ)?$/g, "")
+    .trim()
+    .slice(0, 32);
+}
+
+/**
+ * コメント冒頭が、その商品の発表文の売り文句（引用）または商品名で
+ * 始まっているかを検証する。カテゴリだけに当てはまる汎用文は不可。
+ */
+export function isHasumiCommentOpeningGrounded(
+  comment: string,
+  input: { title: string; summary: string },
+): boolean {
+  const opening = comment.match(/^[^。！？]+(?:[。！？]|$)/)?.[0] ?? "";
+  const normalizedOpening = looseText(opening);
+  const normalizedSummary = looseText(input.summary);
+
+  for (const match of opening.matchAll(/「([^」]{6,})」/g)) {
+    const quoted = looseText(match[1].replace(/…$/, ""));
+    if (quoted.length >= 6 && normalizedSummary.includes(quoted)) {
+      return true;
+    }
+  }
+
+  const summaryFragments = input.summary
+    .split(/[。！？、]/)
+    .map((fragment) => looseText(fragment))
+    .filter((fragment) => fragment.length >= 8);
+  if (
+    summaryFragments.some((fragment) => normalizedOpening.includes(fragment))
+  ) {
+    return true;
+  }
+
+  const term = looseText(titleTerm(input.title));
+  return term.length >= 2 && normalizedOpening.includes(term);
+}
+
 /** 商品名と説明文から、ハスミのひとこと（所感＋使い方の案）を組み立てる。 */
 export function buildHasumiComment(input: {
   title: string;
@@ -390,10 +440,15 @@ export function buildHasumiComment(input: {
   ).slice(0, 2);
   const seed = seedOf(`${input.title}#${input.index}`);
 
-  const parts = [pick(category.impressions, seed)];
   const [highlight, secondHighlight] = extractHighlights(input.summary, features);
+  // 冒頭は必ず商品固有の引用から始める。発表文から引用できない週だけ、
+  // 商品名を冒頭に置き、カテゴリ共通の汎用文から始まる形を避ける。
+  const opening = highlight
+    ? `紹介文の「${highlight}」ってところが気になるなぁ。`
+    : `「${titleTerm(input.title)}」の新商品、気になるなぁ。`;
+  const parts = [opening, pick(category.impressions, seed)];
   if (highlight && features[0]) {
-    parts.push(`紹介文の「${highlight}」ってところがいいな。${features[0].reaction}`);
+    parts.push(features[0].reaction);
     if (secondHighlight) {
       parts.push(`あと「${secondHighlight}」も気になるところ。`);
     } else if (features[1]) {
@@ -405,7 +460,6 @@ export function buildHasumiComment(input: {
       parts.push(features[1].reaction);
     }
   } else if (highlight) {
-    parts.push(`紹介文の「${highlight}」ってところ、気になるなぁ。`);
     if (secondHighlight) {
       parts.push(`あと「${secondHighlight}」も見逃せないな。`);
     }
@@ -414,7 +468,12 @@ export function buildHasumiComment(input: {
   }
   parts.push(pick(category.usages, seed / 8), pick(CLOSINGS, seed / 32));
 
-  return parts.join("");
+  const comment = parts.join("");
+  if (isHasumiCommentOpeningGrounded(comment, input)) {
+    return comment;
+  }
+  // テンプレート変更時の保険。検証を通らない場合は商品名で始めて作り直す。
+  return [`「${titleTerm(input.title)}」の新商品、気になるなぁ。`, ...parts.slice(1)].join("");
 }
 
 export function hasumiCommentMarkup(input: {
