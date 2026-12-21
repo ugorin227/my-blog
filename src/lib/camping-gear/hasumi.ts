@@ -20,6 +20,9 @@ import { escapeHtml } from "@/lib/camping-gear/text";
  * 実際に使った体験は作らず、「使ってみたい」「〜そう」という所感に留める。
  * 食品・飲料の商品では「飲んでみたい」「食べてみたい」という試してみたい
  * 願望の表現を使い、お酒の商品では飲酒運転NGの一言も添える。
+ * 食品・飲料のコメントの締めには、「店頭で実物を見てみたい」「サイズを
+ * 確認したい」の類は入れない（店頭で実物を見たりサイズを確かめたりする
+ * 商品ではないため）。他カテゴリの締めは従来どおり。
  */
 
 export const HASUMI_ICONS = [
@@ -407,6 +410,52 @@ const CLOSINGS = [
   "まずは店頭で実物を見てみたいな。",
 ];
 
+// 食品・飲料のコメントには入れない締めの表現。「店頭で実物を見たい」
+// 「サイズを見たい／確認したい」の類は、食品・飲料にはそぐわない。
+const FOOD_DRINK_FORBIDDEN_CLOSING_PATTERNS: RegExp[] = [
+  /店頭/,
+  /実物を見/,
+  /サイズを[^。！？]*(?:確認|見|チェック)/,
+  /サイズ[^。！？]*確認/,
+];
+
+function matchesFoodDrinkForbiddenClosing(text: string): boolean {
+  return FOOD_DRINK_FORBIDDEN_CLOSING_PATTERNS.some((pattern) =>
+    pattern.test(text),
+  );
+}
+
+/** 食品・飲料のコメントに、締めとして禁じられた表現が含まれているか。 */
+export function hasFoodDrinkForbiddenClosing(comment: string): boolean {
+  return matchesFoodDrinkForbiddenClosing(comment);
+}
+
+/**
+ * 食品・飲料のコメントに「店頭で実物を見たい」「サイズを確認したい」の
+ * 類が含まれていないかを検証する。他カテゴリの商品は対象外（常に可）。
+ */
+export function isHasumiCommentClosingAllowed(
+  comment: string,
+  input: { title: string; summary: string },
+): boolean {
+  if (!hasumiDrinkKind(input)) {
+    return true;
+  }
+  return !matchesFoodDrinkForbiddenClosing(comment);
+}
+
+function stripFoodDrinkForbiddenSentences(comment: string): string {
+  return (comment.match(/[^。！？]+[。！？]?/g) ?? [])
+    .filter((sentence) => !matchesFoodDrinkForbiddenClosing(sentence))
+    .join("");
+}
+
+// 食品・飲料で、カテゴリの使い方案がすべて締めの禁則に触れる場合の受け皿。
+const FOOD_DRINK_SAFE_USAGES = [
+  "次のキャンプで使う場面を想像しながら、じっくり検討したい。",
+  "次のキャンプに持っていく候補メモに入れておこう。",
+];
+
 function seedOf(value: string): number {
   let hash = 0;
   for (let index = 0; index < value.length; index += 1) {
@@ -611,14 +660,39 @@ export function buildHasumiComment(input: {
   } else if (drinkKind === "food") {
     parts.push(pick(FOOD_WISHES, seed / 3));
   }
-  parts.push(pick(category.usages, seed / 8), pick(CLOSINGS, seed / 32));
+  // 食品・飲料では、使い方案と締めの候補から「店頭で実物を見たい」
+  // 「サイズを確認したい」の類を除く。他カテゴリの締めは現行のまま。
+  const usagePool = drinkKind
+    ? category.usages.filter(
+        (usage) => !matchesFoodDrinkForbiddenClosing(usage),
+      )
+    : category.usages;
+  const closingPool = drinkKind
+    ? CLOSINGS.filter((closing) => !matchesFoodDrinkForbiddenClosing(closing))
+    : CLOSINGS;
+  parts.push(
+    usagePool.length > 0
+      ? pick(usagePool, seed / 8)
+      : pick(FOOD_DRINK_SAFE_USAGES, seed / 8),
+  );
+  if (closingPool.length > 0) {
+    parts.push(pick(closingPool, seed / 32));
+  }
 
-  const comment = parts.join("");
+  let comment = parts.join("");
+  // 保険：引用など別経由で禁じられた表現が残っていたら、その文を取り除く。
+  if (drinkKind && matchesFoodDrinkForbiddenClosing(comment)) {
+    comment = stripFoodDrinkForbiddenSentences(comment);
+  }
   if (isHasumiCommentOpeningGrounded(comment, input)) {
     return comment;
   }
   // テンプレート変更時の保険。検証を通らない場合は商品名で始めて作り直す。
-  return [`「${titleTerm(input.title)}」の新商品、気になるなぁ。`, ...parts.slice(1)].join("");
+  const sentences = comment.match(/[^。！？]+[。！？]?/g) ?? [comment];
+  return [
+    `「${titleTerm(input.title)}」の新商品、気になるなぁ。`,
+    ...sentences.slice(1),
+  ].join("");
 }
 
 export function hasumiCommentMarkup(input: {
