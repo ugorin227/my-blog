@@ -18,6 +18,8 @@ import { escapeHtml } from "@/lib/camping-gear/text";
  * 具体的な売り文句（特徴やスペックの一節）を引用して「良いと思った点・
  * 欲しくなりそうなポイント」をしゃべる形で組み立てる。
  * 実際に使った体験は作らず、「使ってみたい」「〜そう」という所感に留める。
+ * 食品・飲料の商品では「飲んでみたい」「食べてみたい」という試してみたい
+ * 願望の表現を使い、お酒の商品では飲酒運転NGの一言も添える。
  */
 
 export const HASUMI_ICONS = [
@@ -265,6 +267,139 @@ const FEATURES: Feature[] = [
 const NO_FEATURE_REACTION =
   "公式の説明を読むと、細かいところまで考えて作ってあるんだなぁって感心しちゃう。";
 
+/**
+ * 食品・飲料の種別。お酒は飲酒運転NGの一言を添えるため別扱いにし、
+ * ノンアルコールの飲み物と食べ物は「試してみたい」願望の表現だけを使う。
+ * 判定は商品名（タイトル）と発表文の両方を見て、お酒を最優先にし、
+ * それ以外はタイトルを優先する。
+ */
+export type HasumiDrinkKind = "alcohol" | "drink" | "food";
+
+const ALCOHOL_KEYWORDS = [
+  "ワイン",
+  "日本酒",
+  "清酒",
+  "純米",
+  "吟醸",
+  "焼酎",
+  "ビール",
+  "ウイスキー",
+  "ウィスキー",
+  "ハイボール",
+  "サワー",
+  "シャンパン",
+  "スパークリングワイン",
+  "リキュール",
+  "ブランデー",
+  "梅酒",
+  "地酒",
+  "お酒",
+  "酒蔵",
+  "酒造",
+  "醸造",
+  "ブルワリー",
+  "アルコール",
+  "度数",
+];
+
+// 「アルコール分15%」「5% vol」のような度数表記もお酒の目印にする。
+const ALCOHOL_CONTENT_PATTERN =
+  /アルコール分?\s*\d+(?:\.\d+)?\s*(?:%|度)|\d+(?:\.\d+)?\s*%\s*vol/i;
+
+const DRINK_KEYWORDS = [
+  "コーヒー",
+  "珈琲",
+  "紅茶",
+  "緑茶",
+  "お茶",
+  "ジュース",
+  "炭酸水",
+  "炭酸飲料",
+  "ソーダ",
+  "ドリンク",
+  "飲料",
+  "飲み物",
+  "スープ",
+  "牛乳",
+  "ミルク",
+  "豆乳",
+  "甘酒",
+];
+
+const FOOD_KEYWORDS = [
+  "カレー",
+  "ラーメン",
+  "レトルト",
+  "缶詰",
+  "非常食",
+  "保存食",
+  "フリーズドライ",
+  "お菓子",
+  "スナック",
+  "おつまみ",
+  "食品",
+  "お米",
+  "ごはん",
+  "チーズ",
+  "ソーセージ",
+  "燻製",
+  "味噌汁",
+];
+
+function matchDrinkKind(text: string): HasumiDrinkKind | null {
+  // 甘酒はノンアルコールの飲み物として扱うため、お酒判定からは外す。
+  const alcoholText = text.replace(/甘酒/g, "");
+  if (
+    ALCOHOL_KEYWORDS.some((keyword) => alcoholText.includes(keyword)) ||
+    ALCOHOL_CONTENT_PATTERN.test(alcoholText)
+  ) {
+    return "alcohol";
+  }
+  if (DRINK_KEYWORDS.some((keyword) => text.includes(keyword))) {
+    return "drink";
+  }
+  if (FOOD_KEYWORDS.some((keyword) => text.includes(keyword))) {
+    return "food";
+  }
+  return null;
+}
+
+export function hasumiDrinkKind(input: {
+  title: string;
+  summary: string;
+}): HasumiDrinkKind | null {
+  const titleKind = matchDrinkKind(input.title);
+  const summaryKind = matchDrinkKind(input.summary);
+  // お酒は飲酒運転NGの一言が要るため、タイトルと発表文のどちらで
+  // 拾っても最優先にする。それ以外はタイトルを優先する。
+  if (titleKind === "alcohol" || summaryKind === "alcohol") {
+    return "alcohol";
+  }
+  return titleKind ?? summaryKind;
+}
+
+// 「飲んでみたい」「食べてみたい」は願望の表現で、体験の捏造には当たらない。
+// すでに飲んだ・食べたかのような過去形の言い回しは使わない。
+const DRINK_WISHES = [
+  "どんな味なんだろう、飲んでみたくなっちゃう。",
+  "一口飲んでみたいなぁ。",
+  "香りや味の話を聞くと、飲んでみたくなる…！",
+];
+
+const FOOD_WISHES = [
+  "どんな味なんだろう、食べてみたくなっちゃう。",
+  "一口食べてみたいなぁ。",
+  "外で食べたら、もっとおいしく感じそう…！",
+];
+
+// お酒には、車中泊・キャンプの文脈に合う形で飲酒運転NGの一言を添える。
+// 毎回同じ文にならないよう、商品ごとに言い回しを変える。
+const ALCOHOL_NOTES = [
+  "飲むのは車を運転しない夜にゆっくりと。飲酒運転は絶対ダメだよ！",
+  "お酒は運転しない日の夜のお楽しみにして、飲酒運転はダメだよ！",
+  "車中泊の夜に、運転しない日にゆっくり味わいたいな。飲酒運転は絶対にダメだよ！",
+];
+
 const CLOSINGS = [
   "使う前に、サイズと使い方をもう一回確認しておこうっと。",
   "よーし、次のキャンプの候補メモに入れておこう。",
@@ -465,6 +600,16 @@ export function buildHasumiComment(input: {
     }
   } else {
     parts.push(NO_FEATURE_REACTION);
+  }
+  // 食品・飲料はカテゴリの使い方案の前に、試してみたい願望を挟む。
+  // お酒はそれに加えて飲酒運転NGの一言も添える。
+  const drinkKind = hasumiDrinkKind(input);
+  if (drinkKind === "alcohol") {
+    parts.push(pick(DRINK_WISHES, seed / 3), pick(ALCOHOL_NOTES, seed / 5));
+  } else if (drinkKind === "drink") {
+    parts.push(pick(DRINK_WISHES, seed / 3));
+  } else if (drinkKind === "food") {
+    parts.push(pick(FOOD_WISHES, seed / 3));
   }
   parts.push(pick(category.usages, seed / 8), pick(CLOSINGS, seed / 32));
 
