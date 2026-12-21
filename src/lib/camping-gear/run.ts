@@ -10,7 +10,7 @@ import {
   clipAnnouncementSummary,
   extractAnnouncementSummary,
   extractPdfSummary,
-  isUsableSummary,
+  validateAnnouncementSummary,
 } from "@/lib/camping-gear/summary";
 import { extractPdfText, looksLikeJapaneseText } from "@/lib/camping-gear/pdf";
 import { PublishConfigError } from "@/lib/camping-gear/publish";
@@ -74,6 +74,32 @@ async function fetchBinaryDefault(url: string): Promise<Uint8Array> {
   return new Uint8Array(await response.arrayBuffer());
 }
 
+function summaryContext(product: GearProduct, products: GearProduct[]) {
+  return {
+    brand: product.brand,
+    title: product.title,
+    otherProducts: products
+      .filter((other) => other.url !== product.url || other.title !== product.title)
+      .map((other) => ({ brand: other.brand, title: other.title })),
+  };
+}
+
+function chooseSummary(
+  candidates: string[],
+  product: GearProduct,
+  products: GearProduct[],
+): string {
+  const context = summaryContext(product, products);
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const clipped = clipAnnouncementSummary(candidate);
+    if (clipped && validateAnnouncementSummary(clipped, context).length === 0) {
+      return clipped;
+    }
+  }
+  return "";
+}
+
 async function attachFeaturedImages(
   products: GearProduct[],
   fetchText: (url: string) => Promise<string>,
@@ -81,36 +107,39 @@ async function attachFeaturedImages(
 ): Promise<GearProduct[]> {
   return Promise.all(
     products.map(async (product) => {
-      // 引用（公式発表の要約）は全商品で約200文字にそろえる。
-      // 情報源の要約が短い・挨拶文などが混ざる・途中で切れている場合は
-      // 使えない扱いにして、発表ページやPDFから取り直す。
+      // 引用は対象商品自身の情報源だけから構成する。候補ごとに
+      // 文末・見出し繰り返し・他商品の混入を検証し、不合格なら
+      // その商品だけ次の取得元（発表ページ→商品ページ→リンク先）へ進む。
       const sourceSummary = product.summary ?? "";
-      let summary = isUsableSummary(sourceSummary)
-        ? clipAnnouncementSummary(sourceSummary)
-        : "";
 
       if (isPdf(product.url)) {
-        if (!summary) {
-          try {
-            const text = extractPdfText(await fetchBinary(product.url));
-            if (looksLikeJapaneseText(text)) {
-              summary = clipAnnouncementSummary(extractPdfSummary(text));
-            }
-          } catch {
-            // PDFが読めなければ引用なしのままにする。
-          }
+        const source = chooseSummary([sourceSummary], product, products);
+        if (source) {
+          return { ...product, summary: source };
         }
-        return { ...product, summary };
+        try {
+          const text = extractPdfText(await fetchBinary(product.url));
+          if (looksLikeJapaneseText(text)) {
+            return {
+              ...product,
+              summary: chooseSummary(
+                [extractPdfSummary(text)],
+                product,
+                products,
+              ),
+            };
+          }
+        } catch {
+          // PDFが読めなければ引用なしのままにする。
+        }
+        return { ...product, summary: "" };
       }
 
       try {
         const html = await fetchText(product.url);
         const featured = pickFeaturedImage(html, product.url, product.title);
         let imageUrl = featured.imageUrl ?? product.imageUrl;
-
-        if (!summary) {
-          summary = extractAnnouncementSummary(html);
-        }
+        const candidates = [sourceSummary, extractAnnouncementSummary(html)];
 
         if (featured.productPageUrl) {
           try {
@@ -118,9 +147,7 @@ async function attachFeaturedImages(
             imageUrl =
               readOpenGraphImage(productHtml, featured.productPageUrl) ??
               imageUrl;
-            if (!summary) {
-              summary = extractAnnouncementSummary(productHtml);
-            }
+            candidates.push(extractAnnouncementSummary(productHtml));
           } catch {
             imageUrl = imageUrl ?? product.imageUrl;
           }
@@ -128,25 +155,26 @@ async function attachFeaturedImages(
 
         // 発売日の案内のように発表ページに本文が無い場合は、
         // ページ内の商品ページリンクを辿って説明文を取る。
-        if (!summary) {
-          const productLink = findProductPageLink(html, product.url);
-          if (productLink && productLink !== featured.productPageUrl) {
-            try {
-              const productHtml = await fetchText(productLink);
-              summary = extractAnnouncementSummary(productHtml);
-            } catch {
-              // 辿れなければ引用なしのままにする。
-            }
+        const productLink = findProductPageLink(html, product.url);
+        if (productLink && productLink !== featured.productPageUrl) {
+          try {
+            const productHtml = await fetchText(productLink);
+            candidates.push(extractAnnouncementSummary(productHtml));
+          } catch {
+            // 辿れなければ引用なしのままにする。
           }
         }
 
         return {
           ...product,
           imageUrl,
-          summary: summary ? clipAnnouncementSummary(summary) : "",
+          summary: chooseSummary(candidates, product, products),
         };
       } catch {
-        return { ...product, summary };
+        return {
+          ...product,
+          summary: chooseSummary([sourceSummary], product, products),
+        };
       }
     }),
   );
