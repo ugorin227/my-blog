@@ -28,6 +28,7 @@ import {
 import {
   buildHasumiComment,
   hasFoodDrinkForbiddenClosing,
+  hasFoodDrinkGearPhrase,
   hasumiCommentMarkup,
   hasumiDrinkKind,
   hasumiIconKeyForIndex,
@@ -962,6 +963,52 @@ test("食品・飲料のハスミコメントには店頭・実物・サイズ�
   }
 });
 
+test("食品・飲料のハスミコメントはギア向け表現を使わず、飲む・食べる締めになる", () => {
+  const gearPhrases = /使う場面|使う前に|使ってみたい|使い方|検討したい|道具|サイズと重さ/;
+  const products = [
+    {
+      title: "岩の原葡萄園コラボ 50周年記念ワインを発売",
+      summary:
+        "自社畑で栽培されたマスカット・ベーリーAを100％使用し、29か月の樽熟成を経て仕上げた、深みのあるフルボディの赤ワインです。",
+    },
+    {
+      title: "新潟4酒蔵とコラボした100mlパウチ日本酒を発売",
+      summary:
+        "地元新潟県内の4つの酒蔵とコラボレーション。「福顔」「麒麟山」「津南」「北雪」の日本酒を、アウトドアにも持ち運びやすい100mlパウチで発売します。",
+    },
+    {
+      title: "ドリップコーヒーを新発売",
+      summary: "焙煎したての豆の香りが楽しめるドリップコーヒーです。深煎りのコクとすっきりした後味が特徴です。",
+    },
+    {
+      title: "レトルトカレーを新発売",
+      summary: "温めるだけで食べられるレトルトカレーです。スパイスの香りと野菜の旨みが特徴です。",
+    },
+  ];
+  for (const product of products) {
+    for (let index = 0; index < 10; index += 1) {
+      const comment = buildHasumiComment({ ...product, index });
+      assert.doesNotMatch(comment, gearPhrases, `${product.title} #${index}: ${comment}`);
+      assert.equal(hasFoodDrinkGearPhrase(comment), false);
+      assert.equal(isHasumiCommentClosingAllowed(comment, product), true);
+    }
+  }
+  // 締めは飲む・食べる行為に合った自然な言い回しで終わる。
+  const wineComment = buildHasumiComment({ ...products[0], index: 0 });
+  assert.match(wineComment, /飲んでみようかな？$|飲んでみたいな。$/);
+  const sakeComment = buildHasumiComment({ ...products[1], index: 4 });
+  assert.match(sakeComment, /飲んでみようかな？$|飲んでみたいな。$/);
+  const curryComment = buildHasumiComment({ ...products[3], index: 1 });
+  assert.match(curryComment, /食べてみようかな？$|食べてみたいな。$/);
+  // ギアの商品では従来どおりギア向けの締めも使われる。
+  const tentComment = buildHasumiComment({
+    title: "ワンタッチテント アルファ",
+    summary: "ワンタッチで設営できてコンパクトに収納できるテントです。",
+    index: 0,
+  });
+  assert.match(tentComment, /試してみたい|使いたい|練習したい/);
+});
+
 test("締めのゲートは食品・飲料だけを対象にし、他カテゴリには適用しない", () => {
   const wine = {
     title: "岩の原葡萄園コラボ 50周年記念ワインを発売",
@@ -981,9 +1028,25 @@ test("締めのゲートは食品・飲料だけを対象にし、他カテゴ�
     ),
     false,
   );
+  // ギア向けの定型表現（使う場面・検討したい）も食品・飲料では不可。
   assert.equal(
     isHasumiCommentClosingAllowed(
       "気になるなぁ。次のキャンプで使う場面を想像しながら、じっくり検討したい。",
+      wine,
+    ),
+    false,
+  );
+  assert.equal(
+    isHasumiCommentClosingAllowed(
+      "気になるなぁ。こういう道具が増えると楽しいよね。",
+      wine,
+    ),
+    false,
+  );
+  // 飲む行為に合った自然な締めは可。
+  assert.equal(
+    isHasumiCommentClosingAllowed(
+      "気になるなぁ。次のキャンプで私も飲んでみようかな？",
       wine,
     ),
     true,
