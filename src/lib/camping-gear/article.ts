@@ -16,24 +16,106 @@ function kindLabel(kind: GearProduct["kind"]): string {
 }
 
 function quotedName(title: string): string | null {
-  return title.match(/[「『]([^」』]{2,24})[」』]/)?.[1] ?? null;
+  return title.match(/[「『]([^」』]{2,32})[」』]/)?.[1] ?? null;
 }
 
-function productLabel(product: Pick<GearProduct, "brand" | "title">): string {
-  const quoted = quotedName(product.title);
-  if (quoted) {
-    return quoted;
-  }
+const BRAND_ALIASES: Record<string, string[]> = {
+  "キャプテンスタッグ": ["CAPTAIN STAG", "Captain Stag"],
+  "スノーピーク": ["Snow Peak", "snow peak"],
+  "コールマン": ["Coleman"],
+  "ユニフレーム": ["UNIFLAME"],
+};
 
-  const title = product.title.replace(/\s+/g, " ").trim();
-  if (title && title !== product.brand && title.length <= 28) {
-    return title;
-  }
+const GENERIC_PRODUCT_LABELS = new Set([
+  "新商品",
+  "新製品",
+  "お知らせ",
+  "発売日決定",
+  "コラボレーション",
+  "コラボ",
+]);
 
-  return product.brand;
+function normalizedLabel(value: string): string {
+  return value.replace(/\s+/g, "").replace(/[「『」』【】:：|｜/／・]/g, "").toLowerCase();
 }
 
-function uniqueLabels(items: Array<{ brand: string; title: string }>): string[] {
+function cleanProductCandidate(value: string, brand: string): string {
+  let candidate = value.replace(/\s+/g, " ").trim();
+  for (const alias of [brand, ...(BRAND_ALIASES[brand] ?? [])]) {
+    candidate = candidate.replaceAll(alias, " ");
+  }
+  candidate = candidate
+    .replace(/^\d{4}年\d{1,2}月\d{1,2}日\s*/, "")
+    .replace(/^\d{1,2}月\d{1,2}日\s*/, "")
+    .replace(/コラボレーション第[一二三四五六七八九十\d]+弾/g, "コラボ")
+    .replace(/(?:を|が)?\d{1,2}月\d{1,2}日(?:に)?(?:新発売|発売).*$/g, "")
+    .replace(/(?:を|が)?(?:新発売|発売|登場|リリース|発売開始|販売開始).*$/g, "")
+    .replace(/(?:発売日)?決定(?:のお知らせ)?$/g, "")
+    .replace(/のお知らせ$/g, "")
+    .replace(/^[\s×xX・:：|｜/／-]+|[\s×xX・:：|｜/／-]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return candidate;
+}
+
+function validProductLabel(candidate: string, brand: string): boolean {
+  const normalized = normalizedLabel(candidate);
+  return (
+    candidate.length >= 2 &&
+    candidate.length <= 32 &&
+    normalized !== normalizedLabel(brand) &&
+    ![brand, ...(BRAND_ALIASES[brand] ?? [])].some(
+      (alias) => normalized === normalizedLabel(alias),
+    ) &&
+    !GENERIC_PRODUCT_LABELS.has(normalized) &&
+    !/お知らせ$/.test(candidate)
+  );
+}
+
+/**
+ * 冒頭リスト用の実際の商品名を、見出し→発表文の順に取り直す。
+ * ブランド名だけ、空、または「新商品」などの汎用語は採用しない。
+ */
+export function resolveProductLabel(
+  product: Pick<GearProduct, "brand" | "title"> & { summary?: string },
+): string {
+  const candidates: string[] = [];
+  const add = (value: string | null | undefined) => {
+    if (value && !candidates.includes(value)) candidates.push(value);
+  };
+
+  add(quotedName(product.title));
+  if (product.summary) add(quotedName(product.summary));
+
+  const titleSegments = product.title.split(/[|｜]/).map((segment) => segment.trim());
+  for (const segment of [...titleSegments].reverse()) {
+    add(cleanProductCandidate(segment, product.brand));
+  }
+  add(cleanProductCandidate(product.title.replace(/[|｜]/g, " "), product.brand));
+
+  if (product.summary) {
+    const named = product.summary.match(/(?:商品名|製品名)[:：]\s*([^\s。]{2,32})/)?.[1];
+    add(named ? cleanProductCandidate(named, product.brand) : null);
+    const launched = product.summary.match(/(.{2,36}?)(?:を|が)(?:新発売|発売|登場)/)?.[1];
+    add(launched ? cleanProductCandidate(launched, product.brand) : null);
+    add(cleanProductCandidate(product.summary.split(/[。！？]/)[0] ?? "", product.brand));
+  }
+
+  return (
+    candidates.find((candidate) => validProductLabel(candidate, product.brand)) ??
+    `${product.brand}の新商品`
+  );
+}
+
+function productLabel(
+  product: Pick<GearProduct, "brand" | "title"> & { summary?: string },
+): string {
+  return resolveProductLabel(product);
+}
+
+function uniqueLabels(
+  items: Array<{ brand: string; title: string; summary?: string }>,
+): string[] {
   const labels: string[] = [];
   for (const item of items) {
     const label = productLabel(item);
