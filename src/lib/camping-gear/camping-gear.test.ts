@@ -28,6 +28,7 @@ import {
 import {
   buildHasumiComment,
   hasumiCommentMarkup,
+  hasumiDrinkKind,
   hasumiIconKeyForIndex,
   hostHasumiIcons,
   isHasumiCommentOpeningGrounded,
@@ -819,6 +820,111 @@ test("ハスミのひとことはカテゴリと特徴を拾い、体験は作�
     index: 2,
   });
   assert.ok(unknown.length >= 80);
+});
+
+test("食品・飲料の判定はお酒、飲み物、食べ物を分ける", () => {
+  assert.equal(
+    hasumiDrinkKind({
+      title: "岩の原葡萄園コラボ 50周年記念ワインを発売",
+      summary: "自社畑で栽培されたマスカット・ベーリーAを100％使用した赤ワインです。",
+    }),
+    "alcohol",
+  );
+  assert.equal(
+    hasumiDrinkKind({
+      title: "新潟4酒蔵とコラボした100mlパウチ日本酒を発売",
+      summary: "地元新潟県内の4つの酒蔵とコラボレーションした日本酒です。",
+    }),
+    "alcohol",
+  );
+  // 度数表記だけでもお酒と判定する。
+  assert.equal(
+    hasumiDrinkKind({
+      title: "クラフトドリンクを新発売",
+      summary: "アルコール分5%の爽やかな味わいです。",
+    }),
+    "alcohol",
+  );
+  assert.equal(
+    hasumiDrinkKind({
+      title: "ドリップコーヒーを新発売",
+      summary: "焙煎したての豆の香りが楽しめるコーヒーです。",
+    }),
+    "drink",
+  );
+  // 甘酒はノンアルコールの飲み物として扱う。
+  assert.equal(
+    hasumiDrinkKind({
+      title: "米麹の甘酒を新発売",
+      summary: "米麹だけで作った甘酒です。砂糖は使っていません。",
+    }),
+    "drink",
+  );
+  assert.equal(
+    hasumiDrinkKind({
+      title: "レトルトカレーを新発売",
+      summary: "温めるだけで食べられるレトルトカレーです。",
+    }),
+    "food",
+  );
+  assert.equal(
+    hasumiDrinkKind({
+      title: "ワンタッチテント アルファ",
+      summary: "ワンタッチで設営できるテントです。",
+    }),
+    null,
+  );
+});
+
+test("お酒のハスミコメントは飲んでみたい願望と飲酒運転NGを添える", () => {
+  const wine = {
+    title: "岩の原葡萄園コラボ 50周年記念ワインを発売",
+    summary:
+      "自社畑で栽培されたマスカット・ベーリーAを100％使用し、29か月の樽熟成を経て仕上げた、深みのあるフルボディの赤ワインです。",
+    index: 0,
+  };
+  const wineComment = buildHasumiComment(wine);
+  assert.match(wineComment, /飲んでみた|飲みたく/);
+  assert.match(wineComment, /飲酒運転は(絶対)?(に)?ダメ/);
+  assert.equal(isHasumiCommentOpeningGrounded(wineComment, wine), true);
+  // 飲んだ体験は作らない。
+  assert.doesNotMatch(wineComment, /飲んだ|飲んでみたら|飲んでみたところ/);
+
+  const sake = {
+    title: "新潟4酒蔵とコラボした100mlパウチ日本酒を発売",
+    summary:
+      "地元新潟県内の4つの酒蔵とコラボレーション。「福顔」「麒麟山」「津南」「北雪」の日本酒を、アウトドアにも持ち運びやすい100mlパウチで発売します。",
+    index: 4,
+  };
+  const sakeComment = buildHasumiComment(sake);
+  assert.match(sakeComment, /飲んでみた|飲みたく/);
+  assert.match(sakeComment, /飲酒運転は(絶対)?(に)?ダメ/);
+  assert.equal(isHasumiCommentOpeningGrounded(sakeComment, sake), true);
+});
+
+test("ノンアルコール飲料と食べ物は試してみたい願望だけを使い、飲酒運転には触れない", () => {
+  const coffee = buildHasumiComment({
+    title: "ドリップコーヒーを新発売",
+    summary: "焙煎したての豆の香りが楽しめるドリップコーヒーです。深煎りのコクとすっきりした後味が特徴です。",
+    index: 0,
+  });
+  assert.match(coffee, /飲んでみた|飲みたく/);
+  assert.doesNotMatch(coffee, /飲酒運転/);
+
+  const curry = buildHasumiComment({
+    title: "レトルトカレーを新発売",
+    summary: "温めるだけで食べられるレトルトカレーです。スパイスの香りと野菜の旨みが特徴です。",
+    index: 1,
+  });
+  assert.match(curry, /食べてみた|食べたく/);
+  assert.doesNotMatch(curry, /飲酒運転/);
+
+  const tent = buildHasumiComment({
+    title: "ワンタッチテント アルファ",
+    summary: "ワンタッチで設営できてコンパクトに収納できるテントです。",
+    index: 0,
+  });
+  assert.doesNotMatch(tent, /飲んでみた|食べてみた|飲酒運転/);
 });
 
 test("発表文の引用は約200文字に整い、発表ページからも補える", () => {
